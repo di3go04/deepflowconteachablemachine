@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="es" class="scroll-smooth dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DeepFlow | Motor de Precisión v2.5</title>
+    
+    <!-- SDKs -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script type="module">
+        import Vapi from "https://esm.sh/@vapi-ai/web";
+        window.Vapi = Vapi; // Expose the class globally
+    </script>
+
+    <!-- UI Core -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/4.1.1/animate.min.css"/>
+    
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        brand: { light: '#22d3ee', dark: '#0891b2', primary: '#22d3ee' }
+                    },
+                    fontFamily: {
+                        outfit: ['Outfit', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        :root { --accent: #22d3ee; --rose: #f43f5e; }
+        body { transition: background-color 0.4s ease, color 0.4s ease; }
+        
+        .glass {
+            background: rgba(10, 10, 10, 0.8);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .light .glass {
+            background: rgba(255, 255, 255, 0.75);
+            border: 1px solid rgba(0, 0, 0, 0.05);
+        }
+
+        #webcam {
+            transform: scaleX(1) !important;
+            filter: none !important;
+            object-fit: contain;
+            border-radius: 2rem;
+            background: #000;
+        }
+
+        .scanner-hud { position: relative; overflow: hidden; }
+        .laser-line {
+            position: absolute; top: 0; left: 0; width: 100%; height: 2px;
+            background: linear-gradient(90deg, transparent, var(--accent), transparent);
+            box-shadow: 0 0 15px var(--accent);
+            z-index: 10;
+            animation: scan-vertical 4s linear infinite;
+            display: none;
+        }
+        .active-scan .laser-line { display: block; }
+        @keyframes scan-vertical {
+            0% { top: 0; opacity: 0; }
+            50% { opacity: 1; }
+            100% { top: 100%; opacity: 0; }
+        }
+
+        .alarm-screen {
+            position: fixed; inset: 0; z-index: 99999;
+            background: rgba(244, 63, 94, 0.98);
+            display: none; flex-direction: column; align-items: center; justify-content: center;
+            animation: pulse-red 1s infinite;
+        }
+        @keyframes pulse-red {
+            0%, 100% { background: rgba(244, 63, 94, 0.98); }
+            50% { background: rgba(225, 29, 72, 1); }
+        }
+
+        .is-listening { 
+            opacity: 1 !important; 
+            transform: translateY(0) !important; 
+            pointer-events: auto !important; 
+        }
+
+        @keyframes panelEntry {
+            from { opacity: 0; transform: translate(-50%, 20px); }
+            to { opacity: 1; transform: translate(-50%, 0); }
+        }
+        .vapi-entry { animation: panelEntry 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+        /* Setup Panel Styles */
+        input[type="range"] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 5px;
+            outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 20px;
+            height: 20px;
+            background: var(--accent);
+            border-radius: 50%;
+            cursor: pointer;
+            box-shadow: 0 0 10px var(--accent);
+        }
+        select {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: white;
+            padding: 0.5rem 1rem;
+            border-radius: 0.75rem;
+            outline: none;
+        }
+        .light select { color: black; background: rgba(0, 0, 0, 0.05); }
+    </style>
+</head>
+<body class="bg-[#F8FAFC] text-slate-900 dark:bg-[#050505] dark:text-slate-100 font-outfit">
+
+    <!-- NAVIGATION -->
+    <nav class="fixed top-0 w-full z-[100] glass px-8 md:px-16 h-20 flex items-center justify-between">
+        <div class="flex items-center gap-3">
+            <div class="w-10 h-10 bg-cyan-500 rounded-xl flex items-center justify-center shadow-lg shadow-cyan-500/20">
+                <i data-lucide="zap" class="text-white w-6 h-6 fill-current"></i>
+            </div>
+            <span class="text-2xl font-black tracking-tighter uppercase italic">Deep<span class="text-cyan-400">Flow</span></span>
+        </div>
+        
+        <div class="flex items-center gap-6">
+            <button onclick="toggleTheme()" class="w-10 h-10 rounded-full bg-black/5 dark:bg-white/5 flex items-center justify-center hover:bg-cyan-500/10 transition-all border border-transparent hover:border-cyan-500/20">
+                <i data-lucide="moon" id="theme-icon" class="w-4 h-4"></i>
+            </button>
+            <a href="#monitor" class="px-6 py-2 bg-cyan-500 text-white font-black text-xs uppercase tracking-widest rounded-xl hover:bg-cyan-400 transition-all">Empezar</a>
+        </div>
+    </nav>
+
+    <!-- HERO SECTION -->
+    <section class="pt-48 pb-24 px-8 md:px-16 max-w-7xl mx-auto grid lg:grid-cols-2 gap-20 items-center">
+        <div class="space-y-8 animate__animated animate__fadeInLeft">
+            <div class="inline-flex items-center gap-3 px-4 py-2 bg-cyan-500/10 border border-cyan-500/20 rounded-full text-cyan-500 text-[10px] font-black uppercase tracking-widest">
+                <span class="w-2 h-2 bg-cyan-500 rounded-full animate-pulse"></span>
+                Precisión Engine v2.5
+            </div>
+            <h1 class="text-6xl md:text-8xl font-black leading-[0.9] tracking-tighter">
+                PROTEGE TU <br><span class="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-600">ENFOQUE.</span>
+            </h1>
+            <p class="text-xl text-slate-500 dark:text-slate-400 leading-relaxed font-light max-w-md">
+                Monitor neural con IA de visión real y asistencia de voz inteligente. Diseñado para profesionales de alto rendimiento.
+            </p>
+        </div>
+        
+        <div class="glass p-8 rounded-[3rem] animate__animated animate__fadeInRight">
+            <div class="space-y-6">
+                <div class="flex justify-between items-center text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">
+                    <span>Focus Metrics</span>
+                    <i data-lucide="trending-up" class="w-4 h-4 text-cyan-500"></i>
+                </div>
+                <div class="h-40 flex items-end justify-between gap-3">
+                    <div class="w-full bg-cyan-500/10 rounded-t-xl h-[40%]"></div>
+                    <div class="w-full bg-cyan-500/10 rounded-t-xl h-[90%] bg-gradient-to-t from-cyan-500/40 to-cyan-400 shadow-xl"></div>
+                    <div class="w-full bg-cyan-500/10 rounded-t-xl h-[60%]"></div>
+                    <div class="w-full bg-cyan-500/10 rounded-t-xl h-[75%]"></div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- MONITOR CORE -->
+    <section id="monitor" class="py-32 px-8 bg-white dark:bg-[#080808] border-y border-black/5 dark:border-white/5 relative overflow-hidden">
+        <div class="max-w-7xl mx-auto grid lg:grid-cols-12 gap-10">
+            <!-- CAMERA FEED -->
+            <div class="lg:col-span-8">
+                <div id="video-hud" class="scanner-hud glass p-4 rounded-[3rem]">
+                    <div class="laser-line"></div>
+                    <div class="relative aspect-video rounded-[2.5rem] overflow-hidden bg-black shadow-inner">
+                        <video id="webcam" autoplay muted playsinline class="w-full h-full object-cover"></video>
+                        
+                        <!-- IDLE / SETUP OVERLAY -->
+                        <div id="idle-overlay" class="absolute inset-0 z-20 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center p-8 text-center gap-6 transition-all duration-500">
+                            <div id="setup-panel" class="w-full max-w-sm space-y-8 animate__animated animate__zoomIn">
+                                <div class="w-20 h-20 mx-auto rounded-full bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center relative">
+                                    <div class="absolute inset-0 rounded-full border border-cyan-500 animate-ping opacity-20"></div>
+                                    <i data-lucide="scan-face" class="w-10 h-10 text-cyan-500"></i>
+                                </div>
+                                <div class="space-y-2">
+                                    <h3 class="text-3xl font-black text-white italic uppercase tracking-tighter">Core <span class="text-cyan-500">Inactivo</span></h3>
+                                    <p class="text-slate-400 text-[10px] mono uppercase tracking-widest">Ajusta tus metas en el panel lateral e inicia</p>
+                                </div>
+
+                                <button id="btn-master" onclick="startApp()" class="w-full py-5 bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-black uppercase text-xs tracking-[0.2em] rounded-2xl hover:scale-105 active:scale-95 transition-all shadow-[0_0_30px_rgba(6,182,212,0.3)] border border-white/10">
+                                    Iniciar Escáner Neural
+                                </button>
+                            </div>
+
+                            <div id="loading-hardware" class="hidden animate-pulse flex flex-col items-center gap-4">
+                                <div class="w-12 h-12 border-4 border-cyan-500 border-t-transparent rounded-full animate-spin"></div>
+                                <span class="text-[10px] mono text-cyan-500 uppercase tracking-widest text-shadow-glow">Sincronizando Hardware...</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TELEMETRY & CONFIG SIDEBAR -->
+            <div class="lg:col-span-4 flex flex-col gap-6">
+                <!-- PANEL: CONFIGURACIÓN PERSISTENTE & CRONÓMETROS -->
+                <div class="glass p-10 rounded-[3rem] flex-1 flex flex-col justify-between overflow-hidden relative">
+                    <!-- Decoración sutil de fondo -->
+                    <div class="absolute -top-32 -right-32 w-64 h-64 bg-cyan-500/5 blur-[80px] rounded-full pointer-events-none"></div>
+                    
+                    <div class="space-y-10 relative z-10 w-full">
+                        
+                        <!-- CONFIGURACIÓN EN VIVO (MIGRADO DEL OVERLAY) -->
+                        <div class="space-y-6 pb-8 border-b border-black/5 dark:border-white/5">
+                            <h4 class="text-[10px] items-center flex gap-2 font-bold text-slate-500 mono uppercase tracking-widest">
+                                <i data-lucide="sliders" class="w-3 h-3 text-cyan-500"></i> Parámetros en Vivo
+                            </h4>
+                            
+                            <!-- Ajuste: Meta de Enfoque -->
+                            <div class="space-y-3">
+                                <div class="flex justify-between items-center text-[10px] font-bold uppercase tracking-widest">
+                                    <label class="text-slate-400">Meta de Concentración</label>
+                                    <span id="label-focus-time" class="text-cyan-500 font-black text-sm">25 min</span>
+                                </div>
+                                <div class="relative">
+                                    <select id="select-focus-time" onchange="updateSetupLabels()" class="w-full bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 text-slate-900 dark:text-white font-bold text-sm px-4 py-3 rounded-xl focus:ring-2 focus:ring-cyan-500/50 outline-none appearance-none cursor-pointer transition-colors hover:bg-black/10 dark:hover:bg-white/10">
+                                        <option value="10" class="bg-white dark:bg-[#111]">10 Minutos (Corta)</option>
+                                        <option value="20" class="bg-white dark:bg-[#111]">20 Minutos</option>
+                                        <option value="25" selected class="bg-white dark:bg-[#111]">25 Minutos (Pomodoro)</option>
+                                        <option value="30" class="bg-white dark:bg-[#111]">30 Minutos</option>
+                                        <option value="45" class="bg-white dark:bg-[#111]">45 Minutos (Profunda)</option>
+                                        <option value="60" class="bg-white dark:bg-[#111]">60 Minutos</option>
+                                        <option value="90" class="bg-white dark:bg-[#111]">90 Minutos (Extrema)</option>
+                                    </select>
+                                    <div class="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none">
+                                        <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400"></i>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Ajuste: Tolerancia Celular -->
+                            <div class="space-y-3">
+                                <div class="flex justify-between items-center text-[10px] font-bold uppercase tracking-widest">
+                                    <label class="text-slate-400">Tolerancia Celular Total</label>
+                                    <span id="label-phone-time" class="text-rose-500 font-black text-sm">5 min</span>
+                                </div>
+                                <div class="relative pt-1 pb-2">
+                                    <input type="range" id="range-phone-time" min="10" max="1800" step="10" value="300" oninput="updateSetupLabels()" class="w-full h-2 bg-black/10 dark:bg-white/10 rounded-full appearance-none cursor-pointer border-none outline-none accent-rose-500 hover:accent-rose-400 transition-all">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- MÉTRICAS EN VIVO -->
+                        <div class="space-y-8">
+                            <!-- CRONÓMETRO -->
+                            <div class="space-y-2">
+                                <h4 class="text-[10px] font-bold text-cyan-500 mono uppercase tracking-widest">Tiempo Restante</h4>
+                                <div id="session-timer" class="text-5xl md:text-6xl font-black italic tracking-tighter tabular-nums drop-shadow-md">00:00</div>
+                            </div>
+
+                            <!-- NIVEL DE ENFOQUE -->
+                            <div class="space-y-3">
+                                <div class="flex justify-between items-end">
+                                    <h4 class="text-[10px] font-bold text-slate-400 mono uppercase tracking-widest">Nivel de Enfoque</h4>
+                                    <span id="txt-focus" class="text-xl font-black italic">0%</span>
+                                </div>
+                                <div class="h-2 w-full bg-black/5 dark:bg-white/5 rounded-full overflow-hidden border border-black/5 dark:border-white/5">
+                                    <div id="bar-focus" class="h-full w-0 bg-gradient-to-r from-cyan-400 to-blue-500 shadow-[0_0_15px_#22d3ee] transition-all"></div>
+                                </div>
+                            </div>
+
+                            <!-- ACUMULADOR DISTRACCIÓN -->
+                            <div class="space-y-3">
+                                <div class="flex justify-between items-end">
+                                    <h4 class="text-[10px] font-bold text-rose-500 mono uppercase tracking-widest">Penalización Acumulada</h4>
+                                    <span id="txt-accumulated" class="text-xl font-black italic tabular-nums">0:00</span>
+                                </div>
+                                <div class="h-2 w-full bg-black/5 dark:bg-white/5 rounded-full overflow-hidden border border-black/5 dark:border-white/5">
+                                    <div id="bar-dist-accum" class="h-full w-0 bg-gradient-to-r from-rose-500 to-red-600 shadow-[0_0_15px_#e11d48] transition-all"></div>
+                                </div>
+                                <div class="flex justify-between text-[9px] mono uppercase text-slate-500 font-bold opacity-70">
+                                    <span>Realtime: <span id="txt-prob">0%</span></span>
+                                    <span>Límite: <span id="txt-limit">5m</span></span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pt-10 text-center mt-4">
+                        <button id="btn-reset" onclick="resetSession()" class="hidden text-[10px] font-black w-full py-4 border border-slate-300 dark:border-slate-800 rounded-xl uppercase tracking-[0.2em] text-slate-500 hover:text-rose-500 hover:border-rose-500 hover:bg-rose-500/10 transition-all">
+                            Forzar Reinicio de Sesión
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- NEW SECTION: FEATURES -->
+    <section class="py-24 px-8 md:px-16 bg-[#F8FAFC] dark:bg-[#050505]">
+        <div class="max-w-7xl mx-auto">
+            <div class="text-center mb-16 space-y-4">
+                <h2 class="text-4xl md:text-5xl font-black italic uppercase tracking-tighter">
+                    Arquitectura de <span class="text-cyan-500">Alto Rendimiento</span>
+                </h2>
+                <p class="text-slate-500 max-w-2xl mx-auto">Diseñado meticulosamente para eliminar la latencia entre tu estado de distracción y el Deep Work puro.</p>
+            </div>
+            
+            <div class="grid md:grid-cols-3 gap-8">
+                <!-- Vapi Feature -->
+                <div class="glass p-10 rounded-[2rem] hover:scale-105 transition-transform duration-300 border-t border-white/5 shadow-2xl shadow-black/5">
+                    <div class="w-14 h-14 bg-cyan-500/10 rounded-2xl flex items-center justify-center mb-6 border border-cyan-500/20">
+                        <i data-lucide="mic" class="w-6 h-6 text-cyan-500"></i>
+                    </div>
+                    <h3 class="text-xl font-black uppercase tracking-tight mb-2">Mentor Neural Inyectado</h3>
+                    <p class="text-slate-500 text-sm">Un motor Vapi WebRTC que actúa como tu mentor privado. Si detecta desvíos de enfoque, interviene vía audio en milisegundos.</p>
+                </div>
+                <!-- TM Feature -->
+                <div class="glass p-10 rounded-[2rem] hover:scale-105 transition-transform duration-300 border border-cyan-500/30 dark:border-cyan-500/30 shadow-[0_0_30px_rgba(6,182,212,0.1)] relative overflow-hidden">
+                    <div class="absolute -top-10 -right-10 w-32 h-32 bg-cyan-500/20 blur-2xl rounded-full"></div>
+                    <div class="w-14 h-14 bg-cyan-500 rounded-2xl flex items-center justify-center mb-6 shadow-lg shadow-cyan-500/30 relative z-10">
+                        <i data-lucide="scan-eye" class="w-6 h-6 text-black"></i>
+                    </div>
+                    <h3 class="text-xl font-black uppercase tracking-tight mb-2 relative z-10">Escáner de Visión Periférica</h3>
+                    <p class="text-slate-500 text-sm relative z-10">Validación visual de distracciones topológicas (uso de smartphone) impulsado por Google Teachable Machine. Tolerancia 100% programable.</p>
+                </div>
+                <!-- Metrics Feature -->
+                <div class="glass p-10 rounded-[2rem] hover:scale-105 transition-transform duration-300 border-t border-white/5 shadow-2xl shadow-black/5">
+                    <div class="w-14 h-14 bg-cyan-500/10 rounded-2xl flex items-center justify-center mb-6 border border-cyan-500/20">
+                        <i data-lucide="activity" class="w-6 h-6 text-cyan-500"></i>
+                    </div>
+                    <h3 class="text-xl font-black uppercase tracking-tight mb-2">Telemetría de Flujo</h3>
+                    <p class="text-slate-500 text-sm">Dashboard de cristal líquido que monitorea tus porcentajes de concentración sin consumir recursos críticos de tu sistema operativo.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- FOOTER -->
+    <footer class="py-12 border-t border-black/5 dark:border-white/5 bg-white dark:bg-[#020202]">
+        <div class="max-w-7xl mx-auto px-8 md:px-16 flex flex-col md:flex-row items-center justify-between gap-6 relative">
+            <div class="flex items-center gap-3">
+                <i data-lucide="zap" class="text-cyan-500 w-5 h-5"></i>
+                <span class="text-xl font-black italic uppercase tracking-tighter">Deep<span class="text-cyan-500">Flow</span></span>
+            </div>
+            <p class="text-slate-500 text-[10px] font-bold uppercase tracking-widest text-center">Engineered for Extreme Focus. 2026 Core Systems.</p>
+            <div class="flex gap-4">
+                <a href="#" class="w-10 h-10 rounded-full border border-black/5 dark:border-white/5 flex items-center justify-center text-slate-400 hover:text-cyan-500 hover:border-cyan-500/50 transition-all">
+                    <i data-lucide="github" class="w-4 h-4"></i>
+                </a>
+                <a href="#" class="w-10 h-10 rounded-full border border-black/5 dark:border-white/5 flex items-center justify-center text-slate-400 hover:text-cyan-500 hover:border-cyan-500/50 transition-all">
+                    <i data-lucide="twitter" class="w-4 h-4"></i>
+                </a>
+            </div>
+        </div>
+    </footer>
+
+
+    <!-- ALARM OVERLAY -->
+    <div id="alarm-box" class="alarm-screen p-10 text-center">
+        <i data-lucide="shield-alert" class="w-48 h-48 text-white mb-10 animate-pulse"></i>
+        <h1 class="text-9xl font-black italic text-white uppercase tracking-tighter mb-4">ALERTA</h1>
+        <p class="text-2xl font-bold text-white/70 uppercase tracking-widest mb-16 italic">Estado de Flujo Comprometido</p>
+        <button onclick="stopAlarmManually()" class="px-20 py-8 bg-white text-rose-800 rounded-full font-black text-4xl uppercase shadow-2xl hover:scale-105 active:scale-95 transition-all">Entendido</button>
+    </div>
+
+    <!-- PRO VAPI WIDGET -->
+    <div id="vapi-control-panel" class="fixed bottom-10 left-1/2 -translate-x-1/2 z-[100] w-[95%] max-w-2xl vapi-entry pointer-events-auto">
+        <div class="glass border border-white/10 rounded-2xl p-4 shadow-2xl flex flex-col gap-3">
+            <div class="px-2 min-h-[50px] flex items-center justify-center">
+                <p id="vapi-live-text" class="text-center text-sm md:text-base font-semibold text-white/90 italic animate__animated animate__fadeIn">
+                    Sincronizado con Sentinel Core...
+                </p>
+            </div>
+            <button id="vapi-toggle-btn" onclick="toggleVapiCall()" class="group relative w-full bg-white dark:bg-cyan-500 hover:scale-[1.02] active:scale-95 transition-all py-5 rounded-xl flex items-center justify-center gap-3 overflow-hidden shadow-xl">
+                <i data-lucide="mic" id="mic-icon" class="w-5 h-5 text-black"></i>
+                <span class="text-black font-black uppercase tracking-tight text-xs md:text-sm">
+                    Sincronizando voz...
+                </span>
+            </button>
+        </div>
+    </div>
+
+    <!-- SCRIPTS -->
+    <script>let isCallActive = false;
+        /** ── GLOBAL STATE (FIX INITIALIZATION) ───────────────────────────── **/
+        let isEngineActive = false;
+        let detectionTimer = 0;
+        let audioCtx = null;
+        
+        // Timer State
+        let sessionSecondsLeft = 0;
+        let totalDistractionSeconds = 0;
+        let maxDistractionSeconds = 0;
+        let sessionTickInterval = null;
+
+        // System Internal Helpers
+        let alarmActive = false;
+        let lastPulse = 0;
+        let oscillator = null;
+        let gainNode = null;
+        let sirenInterval = null;
+        let model = null;
+        let webcam = null;
+        let currentSessionId = null;
+
+        const VAPI_ID = "f7d9792e-7fb8-42df-85c0-a1a68ef16cc9";
+        const VAPI_KEY = "cc50534f-2a7d-4ad0-9015-2f83cd42c740";
+        const TM_URL = "https://teachablemachine.withgoogle.com/models/2aAOtWqMe/";
+        const SB_URL = "https://fwlzeouoozrgnhdyuhcf.supabase.co";
+        const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ3bHplb3Vvb3pyZ25oZHl1aGNmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU2NzUyNjQsImV4cCI6MjA5MTI1MTI2NH0.JsnoWcPJ6n1HdN7nWCaHEq2WyuqcRxmCQtURJ6zxMAM";
+
+        /** ── PREFERENCES ENGINE ───────────────────────────────────────────── **/
+        function loadPreferences() {
+            const focus = localStorage.getItem('df_focus_pref') || "25";
+            // Handle backwards compatibility for minutes stored as preference
+            let phone = localStorage.getItem('df_phone_pref') || "300";
+            if (parseInt(phone) <= 30) {
+                phone = (parseInt(phone) * 60).toString();
+            }
+            document.getElementById('select-focus-time').value = focus;
+            document.getElementById('range-phone-time').value = phone;
+            updateSetupLabels();
+        }
+
+        function updateSetupLabels() {
+            const focus = document.getElementById('select-focus-time').value;
+            const phoneSecs = parseInt(document.getElementById('range-phone-time').value, 10);
+            
+            const m = Math.floor(phoneSecs / 60);
+            const s = phoneSecs % 60;
+            const phoneDisplay = phoneSecs >= 60 ? `${m}m` + (s > 0 ? ` ${s}s` : '') : `${s}s`;
+            
+            document.getElementById('label-focus-time').innerText = focus + " min";
+            document.getElementById('label-phone-time').innerText = phoneDisplay;
+            
+            // Actualización de Telemetría visual
+            const limitText = document.getElementById('txt-limit');
+            if (limitText) limitText.innerText = phoneDisplay;
+            
+            // Modificación dinámica y en vivo de variables globales
+            if (isEngineActive) {
+                // Actualiza estrictamente el límite de celular durante la sesión.
+                // Si lo reduces por debajo del acumulado, forzará la alarma.
+                maxDistractionSeconds = phoneSecs;
+                
+                // NOTA: El meta de concentración general no se recalcula a la fuerza en 'sessionSecondsLeft'
+                // para prevenir saltos de cronómetro no intencionados, 
+                // pero si cambias el dropdown, se guardará como default.
+            }
+
+            // Persistencia
+            localStorage.setItem('df_focus_pref', focus);
+            localStorage.setItem('df_phone_pref', phoneSecs);
+        }
+
+        function formatTime(s) {
+            const m = Math.floor(s / 60);
+            const rs = s % 60;
+            return `${m}:${rs.toString().padStart(2, '0')}`;
+        }
+
+        /** ── THEME ENGINE ─────────────────────────────────────────────────── **/
+        function toggleTheme() {
+            const html = document.documentElement;
+            const icon = document.getElementById('theme-icon');
+            if (html.classList.contains('dark')) {
+                html.classList.remove('dark'); html.classList.add('light');
+                icon.setAttribute('data-lucide', 'sun');
+            } else {
+                html.classList.remove('light'); html.classList.add('dark');
+                icon.setAttribute('data-lucide', 'moon');
+            }
+            lucide.createIcons();
+        }
+
+        /** ── CORE INITIALIZATION ──────────────────────────────────────────── **/
+        async function startApp() {
+            const setup = document.getElementById('setup-panel');
+            const loading = document.getElementById('loading-hardware');
+            
+            setup.classList.add('hidden');
+            loading.classList.remove('hidden');
+            
+            try {
+                // Initialize timers
+                const focusMin = parseInt(document.getElementById('select-focus-time').value);
+                const phoneSecs = parseInt(document.getElementById('range-phone-time').value);
+                sessionSecondsLeft = focusMin * 60;
+                totalDistractionSeconds = 0;
+                maxDistractionSeconds = phoneSecs;
+                
+                const sm = Math.floor(phoneSecs / 60);
+                const ss = phoneSecs % 60;
+                const limitDisp = phoneSecs >= 60 ? `${sm}m` + (ss > 0 ? ` ${ss}s` : '') : `${ss}s`;
+                document.getElementById('txt-limit').innerText = limitDisp;
+                document.getElementById('session-timer').innerText = formatTime(sessionSecondsLeft);
+
+                // SDKs Init
+                const sb = window.supabase ? supabase.createClient(SB_URL, SB_KEY) : null;
+                if (sb) {
+                    const { data } = await sb.from('sessions').insert({ 
+                        metrics: { focus_goal: focusMin, tolerance: phoneSecs } 
+                    }).select();
+                    if (data) currentSessionId = data[0].id;
+                }
+
+                model = await tmImage.load(TM_URL + "model.json", TM_URL + "metadata.json");
+                webcam = new tmImage.Webcam(640, 480, true);
+                await webcam.setup();
+                await webcam.play();
+                
+                document.getElementById('webcam').srcObject = webcam.canvas.captureStream();
+                document.getElementById('idle-overlay').classList.add('hidden');
+                document.getElementById('video-hud').classList.add('active-scan');
+                document.getElementById('btn-reset').classList.remove('hidden');
+                
+                initVapiSDK();
+                
+                isEngineActive = true;
+                startSessionTimer();
+                runPrediction();
+            } catch (e) {
+                console.error("Initialization Error:", e);
+                setup.classList.remove('hidden');
+                loading.classList.add('hidden');
+                alert("DeepFlow: Error al sincronizar hardware.");
+                initVapiSDK();
+            }
+        }
+
+        function startSessionTimer() {
+            if (sessionTickInterval) clearInterval(sessionTickInterval);
+            sessionTickInterval = setInterval(() => {
+                if (!isEngineActive) return;
+                
+                sessionSecondsLeft--;
+                document.getElementById('session-timer').innerText = formatTime(sessionSecondsLeft);
+                
+                if (sessionSecondsLeft <= 0) {
+                    isEngineActive = false;
+                    clearInterval(sessionTickInterval);
+                    alert("¡SESIÓN COMPLETADA! Has alcanzado tu objetivo de concentración.");
+                }
+            }, 1000);
+        }
+
+        function resetSession() {
+            isEngineActive = false;
+            if (sessionTickInterval) clearInterval(sessionTickInterval);
+            if (webcam) webcam.stop();
+            
+            document.getElementById('idle-overlay').classList.remove('hidden');
+            document.getElementById('setup-panel').classList.remove('hidden');
+            document.getElementById('loading-hardware').classList.add('hidden');
+            document.getElementById('video-hud').classList.remove('active-scan');
+            document.getElementById('btn-reset').classList.add('hidden');
+            
+            detectionTimer = 0;
+            totalDistractionSeconds = 0;
+            document.getElementById('txt-accumulated').innerText = "0:00";
+            document.getElementById('bar-dist-accum').style.width = "0%";
+            
+            lucide.createIcons();
+        }
+
+        function initVapiSDK() {
+            if (window.Vapi && !window.vapiSDK) {
+                window.vapiSDK = new Vapi(VAPI_KEY);
+                setupVapiListeners();
+            }
+        }
+
+        /** ── VISION AI LOOP ───────────────────────────────────────────────── **/
+        async function runPrediction() {
+            if (!isEngineActive) return;
+            webcam.update();
+            const results = await model.predict(webcam.canvas);
+            
+            let phoneProb = 0, focusProb = 0;
+            results.forEach(p => {
+                const perc = Math.round(p.probability * 100);
+                if (p.className.toLowerCase().includes('phone') || p.className.toLowerCase().includes('celular')) {
+                    phoneProb = p.probability;
+                    document.getElementById('txt-prob').innerText = perc + "%";
+                } else {
+                    focusProb = p.probability;
+                    document.getElementById('bar-focus').style.width = perc + "%";
+                    document.getElementById('txt-focus').innerText = perc + "%";
+                }
+            });
+
+            // LOGIC: 80% Threshold for siren
+            if (phoneProb > 0.80) {
+                // Accumulator Logic (Incremental per frame)
+                totalDistractionSeconds += 0.05;
+                const percDist = Math.min((totalDistractionSeconds / maxDistractionSeconds) * 100, 100);
+                document.getElementById('bar-dist-accum').style.width = percDist + "%";
+                document.getElementById('txt-accumulated').innerText = formatTime(Math.floor(totalDistractionSeconds));
+
+                if (totalDistractionSeconds >= maxDistractionSeconds) {
+                    triggerTotalBlock();
+                }
+            } else {
+                if (oscillator && !alarmActive) stopSoftTone();
+            }
+
+            // Subtle feedback if getting close to the timeout limit (last 15 seconds)
+            if (phoneProb > 0.80 && (maxDistractionSeconds - totalDistractionSeconds) < 15.0 && Date.now() - lastPulse > 1000) {
+                playWarningPulse();
+                lastPulse = Date.now();
+            }
+
+            requestAnimationFrame(runPrediction);
+        }
+
+        /** ── SOFT PERSISTENT ALARM ───────────────────────────────────────── **/
+        function initAudio() { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+
+        function triggerAlarm() {
+            if (alarmActive) return;
+            alarmActive = true;
+            isEngineActive = false; // Stop engine until dismissed
+            initAudio();
+
+            oscillator = audioCtx.createOscillator();
+            gainNode = audioCtx.createGain();
+            
+            oscillator.type = 'sine'; // SOFT SINE WAVE
+            gainNode.gain.setValueAtTime(0, audioCtx.currentTime);
+            gainNode.gain.linearRampToValueAtTime(0.12, audioCtx.currentTime + 0.5); // Fade in to 0.12 gain
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            oscillator.start();
+
+            // PERSISTENT SIREN LOOP
+            sirenInterval = setInterval(() => {
+                if (!alarmActive) { clearInterval(sirenInterval); return; }
+                const now = audioCtx.currentTime;
+                oscillator.frequency.exponentialRampToValueAtTime(660, now + 0.5);
+                oscillator.frequency.exponentialRampToValueAtTime(440, now + 1.0);
+            }, 1000);
+
+            document.getElementById('alarm-box').style.display = 'flex';
+
+            // REGISTER TO SUPABASE (OPTIMIZED)
+            if (currentSessionId && window.supabase) {
+                const sb = supabase.createClient(SB_URL, SB_KEY);
+                sb.from('alerts').insert({
+                    session_id: currentSessionId,
+                    type: 'crítical_phone_block',
+                    probability: 0.99
+                }).then();
+                
+                // Update total_alerts in session
+                sb.rpc('increment_alert', { session_id: currentSessionId }).then();
+            }
+        }
+
+        function stopAlarmManually() {
+            alarmActive = false;
+            if (oscillator) {
+                gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.2);
+                setTimeout(() => { oscillator.stop(); oscillator = null; }, 300);
+            }
+            document.getElementById('alarm-box').style.display = 'none';
+            detectionTimer = 0;
+            
+            // If it was a total block, we reset everything
+            if (totalDistractionSeconds >= maxDistractionSeconds) {
+                resetSession();
+            } else {
+                isEngineActive = true;
+                runPrediction();
+            }
+        }
+
+        function triggerTotalBlock() {
+            if (alarmActive) return;
+            const box = document.getElementById('alarm-box');
+            box.querySelector('h1').innerText = "BLOQUEO TOTAL";
+            box.querySelector('p').innerText = "Exceso de distracciones acumuladas.";
+            triggerAlarm();
+        }
+
+        function playWarningPulse() {
+            initAudio();
+            const o = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            o.type = 'sine';
+            o.frequency.setValueAtTime(220, audioCtx.currentTime);
+            g.gain.setValueAtTime(0, audioCtx.currentTime);
+            g.gain.linearRampToValueAtTime(0.05, audioCtx.currentTime + 0.1);
+            g.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.4);
+            o.connect(g); g.connect(audioCtx.destination);
+            o.start(); o.stop(audioCtx.currentTime + 0.5);
+        }
+
+        function stopSoftTone() { /* Reserved for cleanup */ }
+
+        /** ── VAPI LOGIC ───────────────────────────────────────────────────── **/
+        // Se aísla la carga del SDK en su propia función protegida para que NUNCA 
+        // falle por culpa de un Permission Denied de la cámara.
+        function setupVapiListeners() {
+            if (typeof window.vapiSDK === 'undefined' || !window.vapiSDK) return;
+            
+            window.vapiSDK.on('call-start', () => {
+                isCallActive = true;
+                document.getElementById('mic-icon').setAttribute('data-lucide', 'mic-off');
+                document.getElementById('vapi-toggle-btn').querySelector('span').innerText = "TERMINAR CONVERSACIÓN";
+                document.getElementById('vapi-live-text').style.color = "#22d3ee";
+                lucide.createIcons();
+            });
+
+            window.vapiSDK.on('call-end', () => {
+                isCallActive = false;
+                document.getElementById('mic-icon').setAttribute('data-lucide', 'mic');
+                document.getElementById('vapi-toggle-btn').querySelector('span').innerText = "HABLAR CON ASISTENTE";
+                const vtext = document.getElementById('vapi-live-text');
+                vtext.innerText = "Sincronizado con Sentinel Core...";
+                vtext.style.color = "rgba(255,255,255,0.9)";
+                lucide.createIcons();
+            });
+
+            window.vapiSDK.on('message', m => {
+                if (m.type === 'transcript') {
+                    const textDisplay = document.getElementById('vapi-live-text');
+                    textDisplay.innerText = m.transcript;
+                    textDisplay.style.color = (m.role === 'user') ? "#22d3ee" : "rgba(255,255,255,0.9)";
+                }
+            });
+
+            // Advanced Error Logging for WebRTC / Daily.co
+            window.vapiSDK.on('error', (e) => {
+                console.error("Vapi Upstream Error Detail:", e);
+            });
+        }
+
+        async function toggleVapiCall() {
+            const btn = document.getElementById('vapi-toggle-btn');
+            const btnText = btn.querySelector('span');
+            const liveText = document.getElementById('vapi-live-text');
+
+            try {
+                // Validación estricta solicitada: si el módulo de clase aún no existe o el SDK falla
+                if (typeof window.Vapi === 'undefined') {
+                    btnText.innerText = "Sincronizando voz...";
+                    console.warn('SDK de Vapi no cargado aún');
+                    return;
+                }
+
+                // If class is loaded but instance is not, init it
+                if (typeof window.vapiSDK === 'undefined' || !window.vapiSDK) {
+                    window.vapiSDK = new window.Vapi(VAPI_KEY);
+                    setupVapiListeners();
+                }
+
+                // Independencia de dispositivos asegurada: el start es un proceso asíncrono try-catch contenido
+                if (!isCallActive) {
+                    liveText.innerText = "Iniciando conversación...";
+                    await window.vapiSDK.start(VAPI_ID);
+                    isCallActive = true;
+                } else {
+                    await window.vapiSDK.stop();
+                    isCallActive = false;
+                }
+            } catch (error) {
+                console.error("Vapi System Error:", error);
+                liveText.innerText = "Fallo crítico en el enlace de voz.";
+                liveText.style.color = "#f43f5e";
+                isCallActive = false;
+            }
+        }
+
+        // INIT UI ON LOAD
+        document.addEventListener('DOMContentLoaded', () => {
+            loadPreferences();
+            lucide.createIcons();
+        });
+    </script>
+</body>
+</html>
